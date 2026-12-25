@@ -716,7 +716,7 @@ class MainWindow(QMainWindow):
         values, _ = QFileDialog.getOpenFileNames(
             self,
             title,
-            str(PROJECT_ROOT.parent / "实验数据"),
+            str(PROJECT_ROOT / "data" if (PROJECT_ROOT / "data").is_dir() else PROJECT_ROOT),
             file_filter,
         )
         if not values:
@@ -879,6 +879,7 @@ class MainWindow(QMainWindow):
                 self.set_preview_image(bgr_to_qimage(image))
         if result.kind == "image":
             self.stat_cards["count"].set_title("检测数量")
+            self.stat_cards["peak"].set_title("峰值稳定数")
             values = {
                 "count": str(result.count),
                 "raw_tracks": "—",
@@ -886,12 +887,13 @@ class MainWindow(QMainWindow):
                 "peak": "—",
             }
         else:
-            self.stat_cards["count"].set_title("末帧稳定数量")
+            self.stat_cards["count"].set_title("峰值稳定数量")
+            self.stat_cards["peak"].set_title("末帧稳定")
             values = {
                 "count": str(result.count),
                 "raw_tracks": str(result.raw_unique_tracks),
                 "stable_tracks": str(result.stable_unique_tracks),
-                "peak": str(result.peak_stable_count),
+                "peak": str(result.last_stable_count),
             }
         values["elapsed"] = f"{result.elapsed_seconds:.2f} s"
         values["fps"] = f"{result.fps:.1f}"

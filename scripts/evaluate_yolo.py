@@ -13,8 +13,8 @@ import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA = (
-    PROJECT_ROOT.parent
-    / "实验数据"
+    PROJECT_ROOT
+    / "data"
     / "LILA_Community_Fish"
     / "dataset"
     / "data.yaml"
@@ -152,9 +152,9 @@ def write_json(path: Path, value: dict[str, object]) -> None:
 
 
 def evaluate(args: argparse.Namespace) -> Path:
-    model_path = resolve_model(args.model)
     data_path = resolve_project_path(args.data)
     dataset_root, split_paths = validate_data_config(data_path, args.split)
+    model_path = resolve_model(args.model)
     split_summary = summarize_split(split_paths)
     project_dir = resolve_project_path(args.project)
     output_dir = project_dir / args.name

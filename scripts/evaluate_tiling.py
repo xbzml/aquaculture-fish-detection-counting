@@ -251,10 +251,6 @@ def main() -> int:
         model_path = resolve_path(args.model)
         data_path = resolve_path(args.data)
         output_dir = resolve_path(args.output)
-        if not model_path.is_file():
-            raise FileNotFoundError(f"Model weight not found: {model_path}")
-        if not data_path.is_file():
-            raise FileNotFoundError(f"Data config not found: {data_path}")
         if args.imgsz < 32:
             raise ValueError("imgsz must be at least 32")
         if not 0 <= args.tile_overlap < 0.5:
@@ -263,6 +259,10 @@ def main() -> int:
             raise ValueError("merge-iou must be in (0, 1)")
         if output_dir.exists() and not args.overwrite:
             raise FileExistsError(f"Output directory already exists: {output_dir}")
+        if not data_path.is_file():
+            raise FileNotFoundError(f"Data config not found: {data_path}")
+        if not model_path.is_file():
+            raise FileNotFoundError(f"Model weight not found: {model_path}")
         output_dir.mkdir(parents=True, exist_ok=True)
 
         images: list[tuple[Path, np.ndarray, Path, tuple[int, int]]] = []

@@ -9,7 +9,7 @@ import yaml
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DATASET = PROJECT_ROOT.parent / "实验数据" / "视频域数据集"
+DEFAULT_DATASET = PROJECT_ROOT / "data" / "video_domain_dataset"
 IMAGE_EXTENSIONS = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 
 

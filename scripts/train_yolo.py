@@ -22,8 +22,8 @@ if str(SCRIPT_DIR) not in sys.path:
 from validate_yolo_labels import validate_data_file
 
 DEFAULT_DATA = (
-    PROJECT_ROOT.parent
-    / "实验数据"
+    PROJECT_ROOT
+    / "data"
     / "LILA_Community_Fish"
     / "dataset"
     / "data.yaml"

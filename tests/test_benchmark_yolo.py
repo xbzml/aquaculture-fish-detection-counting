@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -36,12 +37,15 @@ class BenchmarkYoloCliTests(unittest.TestCase):
         self.assertIn("Model weight not found", result.stderr)
 
     def test_rejects_missing_image_directory(self) -> None:
-        result = run_cli(
-            "--model",
-            f"yolov8n={MODEL}",
-            "--images",
-            "does-not-exist",
-        )
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            model_path = Path(temporary_dir) / "dummy_model.pt"
+            model_path.write_bytes(b"dummy")
+            result = run_cli(
+                "--model",
+                f"yolov8n={model_path}",
+                "--images",
+                "does-not-exist",
+            )
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Image directory not found", result.stderr)

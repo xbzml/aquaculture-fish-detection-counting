@@ -10,14 +10,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = PROJECT_ROOT / "scripts" / "evaluate_yolo.py"
-MODEL = PROJECT_ROOT / "models" / "yolov8n.pt"
-DATA_YAML = (
-    PROJECT_ROOT.parent
-    / "实验数据"
-    / "LILA_Community_Fish"
-    / "dataset"
-    / "data.yaml"
-)
+MODEL = PROJECT_ROOT / "models" / "does-not-exist.pt"
 
 spec = importlib.util.spec_from_file_location("evaluate_yolo", SCRIPT)
 assert spec is not None and spec.loader is not None
@@ -38,12 +31,28 @@ def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
 
 class EvaluateYoloCliTests(unittest.TestCase):
     def test_rejects_missing_model(self) -> None:
-        result = run_cli(
-            "--model",
-            "models/does-not-exist.pt",
-            "--data",
-            str(DATA_YAML),
-        )
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            image_dir = root / "images" / "test"
+            label_dir = root / "labels" / "test"
+            image_dir.mkdir(parents=True)
+            label_dir.mkdir(parents=True)
+            (image_dir / "frame.jpg").write_bytes(b"image")
+            (label_dir / "frame.txt").write_text(
+                "0 0.5 0.5 0.2 0.2\n",
+                encoding="utf-8",
+            )
+            data_path = root / "data.yaml"
+            data_path.write_text(
+                "path: .\ntest: images/test\nnames:\n  0: fish\n",
+                encoding="utf-8",
+            )
+            result = run_cli(
+                "--model",
+                "models/does-not-exist.pt",
+                "--data",
+                str(data_path),
+            )
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Model weight not found", result.stderr)
@@ -70,7 +79,7 @@ class EvaluateYoloCliTests(unittest.TestCase):
             "--model",
             str(MODEL),
             "--data",
-            str(DATA_YAML),
+            "does-not-exist.yaml",
             "--name",
             "invalid name",
         )

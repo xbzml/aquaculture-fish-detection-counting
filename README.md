@@ -61,7 +61,15 @@ PySide6 桌面原型展示
 
 ### 3. 计数误差
 
-将冻结模型的稳定轨迹数与人工计数进行对照，共 6 个抽样时间点：
+系统不会把单一视频输出直接解释为“全视频唯一鱼数”。当前 `summary.json`（schema version 2）同时记录：
+
+- `counts.reported_metric` 与 `counts.reported_count`：默认报告指标为 `peak_stable_count`，即单帧内同时可见的稳定轨迹数峰值；
+- `counts.last_stable_count`：末帧稳定数量；
+- `counts.stable_unique_tracks`：全视频出现过的稳定轨迹总数；
+- `counts.mean_stable_count`、`counts.median_stable_count` 及数量曲线；
+- `track_fragmentation`：稳定轨迹数与峰值可见数量之比，用于提示鱼进出画面或轨迹 ID 分裂，但它不是 ID 切换次数本身。
+
+上述指标含义不同：末帧数量对画面结束位置敏感，稳定轨迹总数可能因 ID 分裂而多计，峰值稳定数量也不能当作独立鱼体普查结果。评测时使用指定抽样时间点的稳定数量与人工计数对照，共 6 个抽样点：
 
 | 场景 | MAE | RMSE | 平均相对误差 | 平均有符号误差 |
 | --- | ---: | ---: | ---: | ---: |
@@ -69,7 +77,7 @@ PySide6 桌面原型展示
 | 虹鳟 | 1.67 | 1.91 | 13.12% | -1.00 |
 | 全部样本 | 2.50 | 2.86 | 29.48% | -2.17 |
 
-结果说明系统总体存在少计倾向，池塘场景误差明显高于虹鳟，应将池塘结果理解为保守估计和有限适用结果，不能等同于人工确认的精确鱼数。由于缺少逐帧轨迹真值，MOTA、MOTP 和 IDF1 保持为空值。
+这组结果只描述当前 6 个抽样时间点，样本量较小，不能据此给出总体误差的精确结论或置信区间。结果说明系统在这些样本上总体存在少计倾向，池塘场景误差明显高于虹鳟，应将池塘结果理解为保守估计和有限适用结果。人工观看标注视频后记录的“明显 ID 切换”为池塘 6 次、虹鳟 9 次，该统计属于定性复核，不是逐帧轨迹真值，也不能替代 MOTA、MOTP 和 IDF1。
 
 ## 项目结构
 
@@ -109,11 +117,11 @@ PySide6 桌面原型展示
 
 - Windows 11
 - Python 3.12
-- NVIDIA GPU（训练实验使用 RTX 4060 Laptop GPU，8 GB）
-- CUDA 12.6 对应的 PyTorch 与 torchvision
+- NVIDIA GPU（可选；训练实验使用 RTX 4060 Laptop GPU，8 GB）
+- CUDA 12.6 对应的 PyTorch 与 torchvision（GPU 训练推荐，CPU 环境可运行基础检查和有限推理）
 - Ultralytics、OpenCV、PySide6、lap、NumPy、Pandas 等依赖
 
-`requirements.txt` 固定了课程实验环境中的版本。不同显卡或 CPU 环境需要根据 PyTorch 官方安装说明调整 CUDA/CPU wheel。
+`requirements.txt` 固定了课程实验环境中的版本。不同显卡或 CPU 环境需要根据 PyTorch 官方安装说明调整 CUDA/CPU wheel。`check_environment.py` 在没有 CUDA、模型权重和数据集时会使用 CPU 完成基础检查，并将可选的推理测试标记为 `skipped`；只有传入 `--require-inference` 时才会把缺少资产视为失败。
 
 ## 安装
 
@@ -186,8 +194,10 @@ Windows 下可直接双击或执行：
 ### 环境检查
 
 ```powershell
-.\python.cmd .\check_environment.py
+.\python.cmd .\check_environment.py --data data\LILA_Community_Fish\dataset\data.yaml --model models\yolov8n.pt
 ```
+
+`--data` 和 `--model` 均为可选项；不提供时仍会检查 Python 依赖、CPU/GPU 状态并执行矩阵计算。默认目录只使用项目内 `data/` 和 `models/`，不再读取仓库外的兄弟目录。
 
 ### 训练与评估
 
@@ -221,13 +231,15 @@ Windows 下可直接双击或执行：
 .\python.cmd -m unittest discover -s tests -v
 ```
 
-项目包含训练、评估、标签校验、视频域处理、ByteTrack 计数、切片实验和 PySide6 原型相关测试。涉及权重、数据和界面的测试会在本机环境满足条件时执行。
+自动化测试使用模拟模型、临时视频和临时 YAML 数据运行，克隆仓库后不需要权重或外部数据集即可执行。需要本地冻结权重的完整性检查使用 `skipUnless`：缺少权重时会明确显示 skipped，而不是失败。当前共 82 项测试；在有冻结权重的环境中全部通过，在无权重环境中 81 项通过、1 项跳过。
 
 ## 设计说明
 
 - **先检测、后跟踪**：逐帧统计会把同一鱼体重复计数，因此用 ByteTrack 维持跨帧 ID，再统计稳定轨迹。
+- **统一视频处理核心**：命令行和 PySide6 原型都调用 `scripts.track_count.process_video_core`，共享检测、稳定过滤、标注渲染和 schema version 2 的 summary 生成逻辑。
 - **两阶段高低分关联**：检测推理阈值降到 0.10，使低分框能够进入 ByteTrack 第二阶段；界面最终展示阈值保持为 0.25。
 - **稳定轨迹过滤**：默认轨迹需要持续至少 1 秒，短时误检不计入最终数量。
+- **区分多个计数语义**：界面主卡片展示峰值稳定数量，并单独显示末帧稳定、原始轨迹和稳定轨迹总数，避免把“末帧数量”隐式当成唯一鱼数。
 - **留出测试只评估一次**：模型、输入尺寸、置信度和跟踪参数冻结后再评估留出测试集，避免测试集参与调参。
 - **如实保留局限**：改进候选若只提升检测指标但恶化计数误差，不替换冻结模型；池塘场景在界面和结果中均提示为保守估计。
 

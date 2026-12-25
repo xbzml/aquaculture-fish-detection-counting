@@ -31,6 +31,7 @@ from app.engine import (
     validate_settings,
 )
 from app.gui import MainWindow, ProcessingWorker, bgr_to_qimage
+from scripts import track_count as track_count_module
 
 
 APP = QApplication.instance() or QApplication([])
@@ -281,6 +282,63 @@ class PrototypeEngineTests(unittest.TestCase):
                     self.assertTrue(result.artifacts[artifact_name].is_file())
             self.assertTrue((result.output_dir / "effective_tracker.yaml").is_file())
             self.assertGreater(result.artifacts["count_curve"].stat().st_size, 0)
+
+    def test_process_video_uses_shared_core_and_canonical_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            source = root / "pond_peak_and_last.avi"
+            write_test_video(source, frame_count=4, fps=2.0)
+            first_id = (8, 8, 40, 40, 0.91, 1)
+            second_id = (42, 8, 74, 40, 0.87, 2)
+            model = FakeModel(
+                frame_detections=[
+                    [first_id, second_id],
+                    [first_id],
+                    [first_id],
+                    [],
+                ]
+            )
+
+            with (
+                patch("app.engine.load_yolo", return_value=model),
+                patch(
+                    "app.engine.tc.process_video_core",
+                    wraps=track_count_module.process_video_core,
+                ) as process_core,
+            ):
+                result = process_video(
+                    source,
+                    settings=make_settings(root, min_track_seconds=0.5),
+                    output_root=root / "outputs",
+                    scene_override="pond",
+                )
+
+            process_core.assert_called_once()
+            self.assertEqual(result.count, 2)
+            self.assertEqual(result.peak_stable_count, 2)
+            self.assertEqual(result.last_stable_count, 0)
+            payload = json.loads(
+                result.artifacts["summary_json"].read_text(encoding="utf-8")
+            )
+            self.assertEqual(payload["schema_version"], 2)
+            self.assertEqual(payload["source"], str(source.resolve()))
+            self.assertNotIn("path", payload["video"])
+            self.assertNotIn("tracker", payload["model"])
+            self.assertEqual(payload["counts"]["raw_unique_tracks"], 2)
+            self.assertEqual(payload["counts"]["stable_unique_tracks"], 2)
+            self.assertEqual(payload["counts"]["reported_metric"], "peak_stable_count")
+            self.assertEqual(payload["counts"]["reported_count"], 2)
+            self.assertEqual(payload["counts"]["peak_stable_count"], 2)
+            self.assertEqual(payload["counts"]["last_stable_count"], 0)
+            self.assertFalse(payload["count_semantics"]["is_unique_fish_census"])
+            self.assertEqual(
+                payload["track_fragmentation"]["stable_tracks_per_peak_visible"],
+                1.0,
+            )
+            self.assertEqual(
+                payload["review_metrics"]["status"],
+                "requires_manual_review",
+            )
 
     def test_process_image_cancellation_cleans_output_directory(self) -> None:
         try:
@@ -797,6 +855,33 @@ class PrototypeGuiSmokeTests(unittest.TestCase):
         window._on_completed(video_result)
         self.assertTrue(window.btn_export_tracks.isEnabled())
         self.assertTrue(window.btn_export_curve.isEnabled())
+        window.close()
+
+    def test_video_count_card_labels_peak_and_last_frame_separately(self) -> None:
+        window = MainWindow()
+        video_result = ProcessingResult(
+            kind="video",
+            source=Path("pond.mp4"),
+            output_dir=Path(tempfile.gettempdir()) / "pond_video_result",
+            scene="pond",
+            scene_notice=scene_notice("pond"),
+            count=2,
+            elapsed_seconds=0.2,
+            fps=5.0,
+            frame_count=4,
+            raw_unique_tracks=3,
+            stable_unique_tracks=3,
+            peak_stable_count=2,
+            mean_stable_count=1.0,
+            last_stable_count=0,
+        )
+
+        window._apply_result_display(video_result)
+
+        self.assertEqual(window.stat_cards["count"].title_label.text(), "峰值稳定数量")
+        self.assertEqual(window.stat_cards["count"].value_label.text(), "2")
+        self.assertEqual(window.stat_cards["peak"].title_label.text(), "末帧稳定")
+        self.assertEqual(window.stat_cards["peak"].value_label.text(), "0")
         window.close()
 
     def test_main_window_initial_state_and_source_selection(self) -> None:

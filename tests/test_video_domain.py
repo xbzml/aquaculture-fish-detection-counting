@@ -17,7 +17,7 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EXTRACT_SCRIPT = PROJECT_ROOT / "scripts" / "extract_video_domain_frames.py"
 ANALYZE_SCRIPT = PROJECT_ROOT / "scripts" / "analyze_video_frames.py"
-MODEL = PROJECT_ROOT / "models" / "best.pt"
+MODEL = PROJECT_ROOT / "models" / "does-not-exist.pt"
 
 spec = importlib.util.spec_from_file_location(
     "track_count_safe_io",

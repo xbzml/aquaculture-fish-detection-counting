@@ -16,31 +16,21 @@ import yaml
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUTPUT = PROJECT_ROOT.parent / "实验数据" / "视频域数据集"
+DEFAULT_OUTPUT = PROJECT_ROOT / "data" / "video_domain_dataset"
 DEFAULT_VIDEOS = (
     (
         "pond",
-        PROJECT_ROOT.parent
-        / "实验数据"
-        / "测试视频"
-        / "实验视频"
+        PROJECT_ROOT
+        / "data"
+        / "videos"
         / "pond_fish_portrait.mp4",
     ),
     (
         "trout",
-        PROJECT_ROOT.parent
-        / "实验数据"
-        / "测试视频"
-        / "实验视频"
+        PROJECT_ROOT
+        / "data"
+        / "videos"
         / "rainbow_trout_pond.mp4",
-    ),
-    (
-        "salmon",
-        PROJECT_ROOT.parent
-        / "实验数据"
-        / "测试视频"
-        / "实验视频"
-        / "salmon_tank_high_density.mp4",
     ),
 )
 
@@ -54,7 +44,7 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         metavar="LABEL=PATH",
-        help="Video label and path; defaults to the three project test videos.",
+        help="Video label and path; defaults to the pond and rainbow trout videos.",
     )
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
     parser.add_argument("--train-count", type=int, default=30)

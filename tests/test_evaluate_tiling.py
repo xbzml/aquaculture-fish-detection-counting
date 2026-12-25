@@ -12,13 +12,8 @@ import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = PROJECT_ROOT / "scripts" / "evaluate_tiling.py"
-MODEL = PROJECT_ROOT / "models" / "best_video_adapted.pt"
-DATA = (
-    PROJECT_ROOT.parent
-    / "实验数据"
-    / "视频域数据集_curated"
-    / "data_pond_val.yaml"
-)
+MODEL = PROJECT_ROOT / "models" / "does-not-exist.pt"
+DATA = PROJECT_ROOT / "data" / "does-not-exist.yaml"
 
 spec = importlib.util.spec_from_file_location("evaluate_tiling", SCRIPT)
 assert spec is not None and spec.loader is not None

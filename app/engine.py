@@ -3,7 +3,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import math
 import os
 import shutil
 import time
@@ -14,7 +13,6 @@ from typing import Callable
 
 import cv2
 import numpy as np
-import yaml
 
 from scripts import track_count as tc
 
@@ -68,6 +66,8 @@ class ProcessingResult:
     stable_unique_tracks: int = 0
     peak_stable_count: int = 0
     mean_stable_count: float = 0.0
+    median_stable_count: float = 0.0
+    last_stable_count: int = 0
     actual_video_codec: str = ""
 
 
@@ -440,210 +440,56 @@ def process_video(
         _raise_if_cancelled(cancel_check)
         model_path = resolve_path(settings.model_path)
         tracker_path = resolve_path(settings.tracker_path)
-        tracker_config = tc.validate_tracker(tracker_path)
-        detector_conf, effective_tracker = tc.resolve_tracker_thresholds(
-            tracker_config,
-            settings.confidence_threshold,
-        )
-        effective_tracker_path = output_dir / "effective_tracker.yaml"
-        effective_tracker_path.write_text(
-            yaml.safe_dump(effective_tracker, allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
-        )
         device = _resolve_device(settings.device)
-        model = load_yolo(model_path)
-        _raise_if_cancelled(cancel_check)
         scene = resolve_scene(source, scene_override)
-        capture, video_info = tc.open_video(source)
-        fps = float(video_info["fps"])
-        width = int(video_info["width"])
-        height = int(video_info["height"])
-        source_frames = int(video_info["frame_count"])
-        frame_limit = (
-            min(source_frames, settings.max_frames)
-            if settings.max_frames and source_frames > 0
-            else (settings.max_frames or source_frames)
-        )
-        frame_records: list[dict[str, object]] = []
-        last_preview: np.ndarray | None = None
-        _notify(progress_callback, 5, None, "正在执行 YOLO + ByteTrack 逐帧跟踪…")
-        tracking_started = time.perf_counter()
-        frame_index = 0
-        try:
-            while True:
-                _raise_if_cancelled(cancel_check)
-                if frame_limit and frame_index >= frame_limit:
-                    break
-                success, frame = capture.read()
-                if not success:
-                    break
-                result = model.track(
-                    frame,
-                    persist=True,
-                    tracker=str(effective_tracker_path),
-                    imgsz=settings.imgsz,
-                    conf=detector_conf,
-                    iou=settings.iou_threshold,
-                    device=device,
-                    verbose=False,
-                )[0]
-                _raise_if_cancelled(cancel_check)
-                boxes = tc.box_records(result)
-                frame_records.append({"frame_index": frame_index, "boxes": boxes})
-                last_preview = frame
-                if frame_index == 0 or frame_index % 5 == 0:
-                    if source_frames > 0:
-                        percent = 6 + int(54 * min(frame_index + 1, source_frames) / source_frames)
-                    else:
-                        percent = min(55, 6 + frame_index // 10)
-                    _notify(
-                        progress_callback,
-                        percent,
-                        frame,
-                        f"正在跟踪：已处理 {frame_index + 1} 帧",
-                    )
-                frame_index += 1
-        finally:
-            capture.release()
-        if not frame_records:
-            raise RuntimeError("视频没有可处理的帧，文件可能损坏。")
-        _raise_if_cancelled(cancel_check)
-        tracking_elapsed = time.perf_counter() - tracking_started
-        tracks = tc.compute_track_stats(frame_records, fps)
-        min_track_frames = max(1, math.ceil(settings.min_track_seconds * fps))
-        stable_ids = tc.apply_stable_filter(frame_records, tracks, min_track_frames)
-        quality = tc.summarize_detection_quality(frame_records, width, height)
 
-        counts_path = output_dir / "counts.csv"
-        tracks_path = output_dir / "tracks.csv"
-        curve_path = output_dir / "count_curve.png"
-        tc.write_counts_csv(counts_path, frame_records, fps)
-        tc.write_tracks_csv(tracks_path, tracks, stable_ids)
-        tc.create_count_curve(curve_path, frame_records, fps)
+        def annotate_scene(annotated: np.ndarray, _frame_index: int) -> np.ndarray:
+            _draw_scene_banner(annotated, scene)
+            return annotated
 
-        annotated_path = output_dir / "annotated.mp4"
         preview_path = output_dir / "preview.jpg"
-        render_started = time.perf_counter()
-        capture, _ = tc.open_video(source)
-        writer, actual_codec = tc.open_video_writer(
-            annotated_path,
-            fps,
-            (width, height),
-            settings.video_codec,
-        )
-        processed_frames = len(frame_records)
-        preview_index = min(processed_frames // 2, processed_frames - 1)
         try:
-            for frame_index, record in enumerate(frame_records):
-                _raise_if_cancelled(cancel_check)
-                success, frame = capture.read()
-                if not success:
-                    break
-                annotated = tc.draw_annotated_frame(
-                    frame,
-                    record["boxes"],
-                    stable_ids,
-                    frame_index,
-                    fps,
-                    int(record["stable_count"]),
-                    int(record["raw_track_count"]),
-                    list(quality["flags"]),
-                )
-                _draw_scene_banner(annotated, scene)
-                writer.write(annotated)
-                if frame_index == preview_index:
-                    tc.write_image_safely(preview_path, annotated)
-                    _notify(progress_callback, 85, annotated, "正在生成标注视频…")
-                elif frame_index % 10 == 0:
-                    percent = 60 + int(38 * (frame_index + 1) / processed_frames)
-                    _notify(progress_callback, percent, None, f"正在渲染：{frame_index + 1}/{processed_frames} 帧")
-        finally:
-            capture.release()
-            writer.release()
-        _raise_if_cancelled(cancel_check)
-        render_elapsed = time.perf_counter() - render_started
+            outcome = tc.process_video_core(
+                source=source,
+                model_path=model_path,
+                tracker_path=tracker_path,
+                output_dir=output_dir,
+                imgsz=settings.imgsz,
+                confidence_threshold=settings.confidence_threshold,
+                iou_threshold=settings.iou_threshold,
+                min_track_seconds=settings.min_track_seconds,
+                video_codec=settings.video_codec,
+                device=device,
+                max_frames=settings.max_frames,
+                sample_times=[],
+                scene=scene,
+                progress_callback=progress_callback,
+                cancel_check=cancel_check,
+                frame_annotator=annotate_scene,
+                preview_image_path=preview_path,
+                model_loader=load_yolo,
+                command=None,
+                progress_interval=5,
+            )
+        except tc.VideoProcessingCancelled as error:
+            raise ProcessingCancelled(str(error)) from error
 
-        stable_counts = [int(record["stable_count"]) for record in frame_records]
-        raw_counts = [int(record["raw_track_count"]) for record in frame_records]
-        summary = {
-            "kind": "video",
-            "source": str(source),
-            "scene": scene,
-            "scene_notice": scene_notice(scene),
-            "model": {
-                "path": str(model_path),
-                "sha256": sha256_file(model_path),
-            },
-            "video": {
-                "fps": fps,
-                "width": width,
-                "height": height,
-                "source_frame_count": source_frames,
-                "processed_frames": processed_frames,
-                "processed_duration_seconds": processed_frames / fps,
-            },
-            "settings": {
-                "imgsz": settings.imgsz,
-                "confidence_threshold": settings.confidence_threshold,
-                "detector_inference_conf": detector_conf,
-                "iou_threshold": settings.iou_threshold,
-                "min_track_seconds": settings.min_track_seconds,
-                "device": device,
-            },
-            "tracker": {
-                "config": str(tracker_path),
-                "effective_config": str(effective_tracker_path),
-                "config_values": tracker_config,
-                "effective_values": effective_tracker,
-            },
-            "counts": {
-                "raw_unique_tracks": len(tracks),
-                "stable_track_count": len(stable_ids),
-                "short_track_count": len(tracks) - len(stable_ids),
-                "peak_raw_count": max(raw_counts, default=0),
-                "peak_stable_count": max(stable_counts, default=0),
-                "last_stable_count": stable_counts[-1],
-                "mean_raw_count": sum(raw_counts) / len(raw_counts),
-                "mean_stable_count": sum(stable_counts) / len(stable_counts),
-            },
-            "detection_quality": quality,
-            "timing": {
-                "tracking_seconds": tracking_elapsed,
-                "rendering_seconds": render_elapsed,
-                "total_seconds": tracking_elapsed + render_elapsed,
-                "tracking_fps": processed_frames / tracking_elapsed if tracking_elapsed > 0 else 0.0,
-                "processing_fps": processed_frames / (tracking_elapsed + render_elapsed)
-                if tracking_elapsed + render_elapsed > 0
-                else 0.0,
-            },
-            "video_codec": actual_codec,
-            "artifacts": {
-                "annotated_video": annotated_path.name,
-                "counts_csv": counts_path.name,
-                "tracks_csv": tracks_path.name,
-                "summary_json": "summary.json",
-                "count_curve": curve_path.name,
-                "preview_image": preview_path.name,
-                "effective_tracker": effective_tracker_path.name,
-            },
-        }
-        summary_path = output_dir / "summary.json"
-        summary_path.write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        _raise_if_cancelled(cancel_check)
-        total_elapsed = tracking_elapsed + render_elapsed
+        summary_path = outcome.summary_path
+        counts_path = outcome.artifacts["counts_csv"]
+        tracks_path = outcome.artifacts["tracks_csv"]
+        curve_path = outcome.artifacts["count_curve"]
+        annotated_path = outcome.artifacts["annotated"]
+        effective_tracker_path = outcome.artifacts["effective_tracker"]
         result_data = ProcessingResult(
             kind="video",
             source=source,
             output_dir=output_dir,
             scene=scene,
             scene_notice=scene_notice(scene),
-            count=stable_counts[-1],
-            elapsed_seconds=total_elapsed,
-            fps=processed_frames / total_elapsed if total_elapsed > 0 else 0.0,
-            frame_count=processed_frames,
+            count=outcome.reported_count,
+            elapsed_seconds=outcome.elapsed_seconds,
+            fps=outcome.fps,
+            frame_count=outcome.frame_count,
             artifacts={
                 "preview_image": preview_path,
                 "annotated": annotated_path,
@@ -653,19 +499,15 @@ def process_video(
                 "tracks_csv": tracks_path,
                 "summary_json": summary_path,
                 "count_curve": curve_path,
+                "effective_tracker": effective_tracker_path,
             },
-            raw_unique_tracks=len(tracks),
-            stable_unique_tracks=len(stable_ids),
-            peak_stable_count=max(stable_counts, default=0),
-            mean_stable_count=sum(stable_counts) / len(stable_counts),
-            actual_video_codec=actual_codec,
-        )
-        final_preview = cv2.imdecode(np.fromfile(preview_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-        _notify(
-            progress_callback,
-            100,
-            final_preview if final_preview is not None else last_preview,
-            f"处理完成：末帧稳定数量 {stable_counts[-1]}，视频内稳定轨迹 {len(stable_ids)} 条。",
+            raw_unique_tracks=outcome.raw_unique_tracks,
+            stable_unique_tracks=outcome.stable_unique_tracks,
+            peak_stable_count=outcome.peak_stable_count,
+            mean_stable_count=outcome.mean_stable_count,
+            median_stable_count=outcome.median_stable_count,
+            last_stable_count=outcome.last_stable_count,
+            actual_video_codec=outcome.actual_video_codec,
         )
         return result_data
     except Exception:

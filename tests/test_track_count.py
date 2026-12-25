@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -14,15 +15,7 @@ import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = PROJECT_ROOT / "scripts" / "track_count.py"
-MODEL = PROJECT_ROOT / "models" / "best.pt"
 TRACKER = PROJECT_ROOT / "config" / "bytetrack_fish.yaml"
-VIDEO = (
-    PROJECT_ROOT.parent
-    / "实验数据"
-    / "测试视频"
-    / "实验视频"
-    / "pond_fish_portrait.mp4"
-)
 
 spec = importlib.util.spec_from_file_location("track_count", SCRIPT)
 assert spec is not None and spec.loader is not None
@@ -39,6 +32,73 @@ def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         check=False,
     )
+
+
+def write_test_video(path: Path, frame_count: int = 4, fps: float = 2.0) -> None:
+    writer = cv2.VideoWriter(
+        str(path),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        fps,
+        (96, 64),
+    )
+    if not writer.isOpened():
+        raise RuntimeError("Unable to create test video")
+    for index in range(frame_count):
+        writer.write(np.full((64, 96, 3), 40 + index * 20, dtype=np.uint8))
+    writer.release()
+
+
+class FakeTensor:
+    def __init__(self, values: list[object]) -> None:
+        self._values = values
+
+    def cpu(self) -> "FakeTensor":
+        return self
+
+    def int(self) -> "FakeTensor":
+        return FakeTensor([int(value) for value in self._values])
+
+    def tolist(self) -> list[object]:
+        return list(self._values)
+
+
+class FakeBoxes:
+    def __init__(self, items: list[tuple[int, int, int, int, float, int | None]]) -> None:
+        self.xyxy = FakeTensor([list(item[:4]) for item in items])
+        self.conf = FakeTensor([item[4] for item in items])
+        ids = [item[5] for item in items]
+        self.id = (
+            None
+            if not items or all(track_id is None for track_id in ids)
+            else FakeTensor([int(track_id) for track_id in ids])
+        )
+        self.cls = FakeTensor([0 for _ in items])
+
+    def __len__(self) -> int:
+        return len(self.xyxy.tolist())
+
+
+class FakeResult:
+    def __init__(self, items: list[tuple[int, int, int, int, float, int | None]]) -> None:
+        self.boxes = FakeBoxes(items)
+
+
+class FakeTrackModel:
+    def __init__(
+        self,
+        frame_detections: list[
+            list[tuple[int, int, int, int, float, int | None]]
+        ],
+    ) -> None:
+        self.frame_detections = frame_detections
+        self.index = 0
+
+    def track(self, _frame, **_kwargs) -> list[FakeResult]:
+        items = self.frame_detections[
+            min(self.index, len(self.frame_detections) - 1)
+        ]
+        self.index += 1
+        return [FakeResult(items)]
 
 
 class TrackCountUnitTests(unittest.TestCase):
@@ -157,7 +217,7 @@ class TrackCountUnitTests(unittest.TestCase):
                 path,
                 fps=10.0,
                 size=(64, 64),
-                preferred_codec="avc1",
+                preferred_codec="mp4v",
             )
             writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
             writer.release()
@@ -169,19 +229,80 @@ class TrackCountUnitTests(unittest.TestCase):
             self.assertTrue(success)
             self.assertEqual(frame.shape, (64, 64, 3))
 
+    def test_process_video_core_writes_canonical_summary_and_peak_count(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            source = root / "pond.avi"
+            write_test_video(source)
+            output_dir = root / "result"
+            model_path = root / "dummy_model.pt"
+            model_path.write_bytes(b"dummy-model")
+            model = FakeTrackModel(
+                [
+                    [
+                        (8, 8, 40, 40, 0.9, 1),
+                        (42, 8, 74, 40, 0.8, 2),
+                    ],
+                    [(8, 8, 40, 40, 0.9, 1)],
+                    [(8, 8, 40, 40, 0.9, 1)],
+                    [],
+                ]
+            )
+
+            outcome = track_count.process_video_core(
+                source=source,
+                model_path=model_path,
+                tracker_path=TRACKER,
+                output_dir=output_dir,
+                imgsz=640,
+                confidence_threshold=0.25,
+                iou_threshold=0.7,
+                min_track_seconds=0.5,
+                video_codec="mp4v",
+                device="cpu",
+                max_frames=0,
+                sample_times=[],
+                model_loader=lambda _path: model,
+            )
+
+            self.assertEqual(outcome.output_dir, output_dir.resolve())
+            self.assertEqual(outcome.reported_count, 2)
+            self.assertEqual(outcome.last_stable_count, 0)
+            payload = json.loads(
+                (output_dir / "summary.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(payload["schema_version"], 2)
+            self.assertEqual(payload["counts"]["raw_unique_tracks"], 2)
+            self.assertEqual(payload["counts"]["stable_unique_tracks"], 2)
+            self.assertEqual(payload["counts"]["peak_stable_count"], 2)
+            self.assertEqual(payload["counts"]["last_stable_count"], 0)
+            self.assertEqual(payload["counts"]["reported_metric"], "peak_stable_count")
+            self.assertEqual(payload["counts"]["reported_count"], 2)
+            self.assertEqual(
+                payload["track_fragmentation"]["stable_tracks_per_peak_visible"],
+                1.0,
+            )
+            self.assertEqual(
+                payload["review_metrics"]["status"],
+                "requires_manual_review",
+            )
+
 
 class TrackCountCliTests(unittest.TestCase):
     def test_rejects_missing_video(self) -> None:
-        result = run_cli(
-            "--model",
-            str(MODEL),
-            "--tracker",
-            str(TRACKER),
-            "--source",
-            "does-not-exist.mp4",
-            "--name",
-            "missing_video",
-        )
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            model_path = Path(temporary_dir) / "dummy_model.pt"
+            model_path.write_bytes(b"dummy")
+            result = run_cli(
+                "--model",
+                str(model_path),
+                "--tracker",
+                str(TRACKER),
+                "--source",
+                "does-not-exist.mp4",
+                "--name",
+                "missing_video",
+            )
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Video not found", result.stderr)
@@ -195,11 +316,11 @@ class TrackCountCliTests(unittest.TestCase):
             )
             result = run_cli(
                 "--model",
-                str(MODEL),
+                "models/does-not-exist.pt",
                 "--tracker",
                 str(invalid_tracker),
                 "--source",
-                str(VIDEO),
+                "does-not-exist.mp4",
                 "--name",
                 "wrong_tracker",
             )
@@ -210,11 +331,11 @@ class TrackCountCliTests(unittest.TestCase):
     def test_rejects_invalid_video_codec(self) -> None:
         result = run_cli(
             "--model",
-            str(MODEL),
+            "models/does-not-exist.pt",
             "--tracker",
             str(TRACKER),
             "--source",
-            str(VIDEO),
+            "does-not-exist.mp4",
             "--name",
             "invalid_codec",
             "--video-codec",

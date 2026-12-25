@@ -9,9 +9,9 @@ import os
 import statistics
 import sys
 import time
-from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -21,7 +21,51 @@ import yaml
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODEL = PROJECT_ROOT / "models" / "best.pt"
 DEFAULT_TRACKER = PROJECT_ROOT / "config" / "bytetrack_fish.yaml"
-DEFAULT_VIDEO_DIR = PROJECT_ROOT.parent / "实验数据" / "测试视频" / "实验视频"
+ProgressCallback = Callable[[int, np.ndarray | None, str], None]
+CancelCheck = Callable[[], bool]
+FrameAnnotator = Callable[[np.ndarray, int], np.ndarray]
+ModelLoader = Callable[[Path], object]
+
+
+class VideoProcessingCancelled(RuntimeError):
+    """Raised when a video processing task is cancelled."""
+
+
+class VideoProcessingOutcome:
+    def __init__(
+        self,
+        *,
+        output_dir: Path,
+        summary: dict[str, object],
+        summary_path: Path,
+        frame_count: int,
+        reported_count: int,
+        raw_unique_tracks: int,
+        stable_unique_tracks: int,
+        peak_stable_count: int,
+        last_stable_count: int,
+        mean_stable_count: float,
+        median_stable_count: float,
+        actual_video_codec: str,
+        elapsed_seconds: float,
+        fps: float,
+        artifacts: dict[str, Path],
+    ) -> None:
+        self.output_dir = output_dir
+        self.summary = summary
+        self.summary_path = summary_path
+        self.frame_count = frame_count
+        self.reported_count = reported_count
+        self.raw_unique_tracks = raw_unique_tracks
+        self.stable_unique_tracks = stable_unique_tracks
+        self.peak_stable_count = peak_stable_count
+        self.last_stable_count = last_stable_count
+        self.mean_stable_count = mean_stable_count
+        self.median_stable_count = median_stable_count
+        self.actual_video_codec = actual_video_codec
+        self.elapsed_seconds = elapsed_seconds
+        self.fps = fps
+        self.artifacts = artifacts
 
 
 def parse_args() -> argparse.Namespace:
@@ -508,58 +552,132 @@ def create_count_curve(path: Path, frame_records: list[dict[str, object]], fps: 
     plt.close(figure)
 
 
-def process_video(args: argparse.Namespace) -> Path:
-    model_path = resolve_path(args.model)
-    tracker_path = resolve_path(args.tracker)
-    source_path = resolve_path(args.source)
-    if not model_path.is_file():
-        raise FileNotFoundError(f"Model weight not found: {model_path}")
+def _raise_if_video_cancelled(cancel_check: CancelCheck | None) -> None:
+    if cancel_check is not None and cancel_check():
+        raise VideoProcessingCancelled("Processing cancelled")
+
+
+def _notify_progress(
+    callback: ProgressCallback | None,
+    percent: int,
+    image: np.ndarray | None,
+    message: str,
+) -> None:
+    if callback is not None:
+        callback(max(0, min(100, int(percent))), image, message)
+
+
+def _default_model_loader(model_path: Path):
+    os.environ.setdefault("YOLO_CONFIG_DIR", str(PROJECT_ROOT / "config"))
+    from ultralytics import YOLO
+
+    return YOLO(str(model_path))
+
+
+def process_video_core(
+    *,
+    source: Path,
+    model_path: Path,
+    tracker_path: Path,
+    output_dir: Path,
+    imgsz: int = 640,
+    confidence_threshold: float = 0.25,
+    iou_threshold: float = 0.7,
+    min_track_seconds: float = 1.0,
+    video_codec: str = "avc1",
+    device: str = "0",
+    max_frames: int = 0,
+    sample_times: list[float] | tuple[float, ...] | None = None,
+    scene: str | None = None,
+    progress_callback: ProgressCallback | None = None,
+    cancel_check: CancelCheck | None = None,
+    frame_annotator: FrameAnnotator | None = None,
+    preview_image_path: Path | None = None,
+    model_loader: ModelLoader | None = None,
+    command: list[str] | None = None,
+    progress_interval: int = 5,
+) -> VideoProcessingOutcome:
+    source_path = Path(source).resolve()
+    resolved_model_path = Path(model_path).resolve()
+    resolved_tracker_path = Path(tracker_path).resolve()
+    resolved_output_dir = Path(output_dir).resolve()
+    preview_path = (
+        Path(preview_image_path).resolve()
+        if preview_image_path is not None
+        else None
+    )
+
     if not source_path.is_file():
         raise FileNotFoundError(f"Video not found: {source_path}")
-    tracker_config = validate_tracker(tracker_path)
+    if model_loader is None and not resolved_model_path.is_file():
+        raise FileNotFoundError(f"Model weight not found: {resolved_model_path}")
+    tracker_config = validate_tracker(resolved_tracker_path)
     detector_conf, effective_tracker_config = resolve_tracker_thresholds(
         tracker_config,
-        args.conf,
+        confidence_threshold,
     )
-    validate_name(args.name)
-    validate_codec(args.video_codec)
-    if args.min_track_seconds <= 0:
+    validate_codec(video_codec)
+    if min_track_seconds <= 0:
         raise ValueError("min-track-seconds must be positive")
-    if not 0 < args.conf < 1 or not 0 < args.iou < 1:
+    if not 0 < confidence_threshold < 1 or not 0 < iou_threshold < 1:
         raise ValueError("conf and iou must be between 0 and 1")
-    if args.imgsz < 32:
+    if imgsz < 32:
         raise ValueError("imgsz must be at least 32")
-    if args.max_frames < 0:
+    if max_frames < 0:
         raise ValueError("max-frames cannot be negative")
+    if progress_interval < 0:
+        raise ValueError("progress-interval cannot be negative")
 
-    output_dir = resolve_path(args.output_root) / args.name
-    if output_dir.exists():
-        raise FileExistsError(f"Output directory already exists: {output_dir}")
-    output_dir.mkdir(parents=True)
-    effective_tracker_path = output_dir / "effective_tracker.yaml"
+    resolved_output_dir.mkdir(parents=True, exist_ok=True)
+    effective_tracker_path = resolved_output_dir / "effective_tracker.yaml"
     effective_tracker_path.write_text(
         yaml.safe_dump(effective_tracker_config, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
-    sample_dir = output_dir / "samples"
-    sample_dir.mkdir()
+    sample_dir = resolved_output_dir / "samples"
+    sample_dir.mkdir(exist_ok=True)
 
+    _raise_if_video_cancelled(cancel_check)
     capture, video_info = open_video(source_path)
     fps = float(video_info["fps"])
+    width = int(video_info["width"])
+    height = int(video_info["height"])
     source_frame_count = int(video_info["frame_count"])
-    frame_limit = min(source_frame_count, args.max_frames) if args.max_frames else source_frame_count
-    samples = nearest_sample_frames(parse_sample_times(args.sample_times), fps, frame_limit)
-    sample_by_frame = {int(sample["frame_index"]): sample for sample in samples}
+    if source_frame_count > 0 and max_frames > 0:
+        frame_limit = min(source_frame_count, max_frames)
+    elif max_frames > 0:
+        frame_limit = max_frames
+    else:
+        frame_limit = source_frame_count
+    sample_values = sorted(
+        {float(value) for value in (sample_times or [])}
+    )
+    samples = nearest_sample_frames(
+        sample_values,
+        fps,
+        frame_limit if frame_limit > 0 else max(1, source_frame_count),
+    )
+    sample_by_frame: dict[int, list[dict[str, object]]] = {}
+    for sample in samples:
+        sample_by_frame.setdefault(int(sample["frame_index"]), []).append(sample)
 
-    os.environ.setdefault("YOLO_CONFIG_DIR", str(PROJECT_ROOT / "config"))
-    from ultralytics import YOLO
-
-    model = YOLO(str(model_path))
+    loader = model_loader or _default_model_loader
+    model = loader(resolved_model_path)
     frame_records: list[dict[str, object]] = []
-    detect_start = time.perf_counter()
+    last_preview: np.ndarray | None = None
+    tracking_started = time.perf_counter()
     frame_index = 0
+    _notify_progress(
+        progress_callback,
+        5,
+        None,
+        "正在执行 YOLO + ByteTrack 逐帧跟踪…",
+    )
     try:
-        while frame_index < frame_limit:
+        while True:
+            _raise_if_video_cancelled(cancel_check)
+            if frame_limit > 0 and frame_index >= frame_limit:
+                break
             success, frame = capture.read()
             if not success:
                 break
@@ -567,49 +685,99 @@ def process_video(args: argparse.Namespace) -> Path:
                 frame,
                 persist=True,
                 tracker=str(effective_tracker_path),
-                imgsz=args.imgsz,
+                imgsz=imgsz,
                 conf=detector_conf,
-                iou=args.iou,
-                device=args.device,
+                iou=iou_threshold,
+                device=device,
                 verbose=False,
             )[0]
+            _raise_if_video_cancelled(cancel_check)
             frame_records.append(
                 {
                     "frame_index": frame_index,
                     "boxes": box_records(result),
                 }
             )
+            last_preview = frame
+            should_notify = (
+                progress_interval > 0
+                and (
+                    frame_index == 0
+                    or (frame_index + 1) % progress_interval == 0
+                )
+            )
+            if should_notify:
+                if frame_limit > 0:
+                    percent = 6 + int(
+                        54 * min(frame_index + 1, frame_limit) / frame_limit
+                    )
+                else:
+                    percent = min(59, 6 + frame_index // 10)
+                _notify_progress(
+                    progress_callback,
+                    percent,
+                    frame,
+                    f"正在跟踪：已处理 {frame_index + 1} 帧",
+                )
             frame_index += 1
-            if args.progress_interval > 0 and frame_index % args.progress_interval == 0:
-                print(f"Tracked {frame_index}/{frame_limit} frames", flush=True)
     finally:
         capture.release()
-    detect_elapsed = time.perf_counter() - detect_start
     if not frame_records:
         raise RuntimeError("No frames were processed")
+    _raise_if_video_cancelled(cancel_check)
+    tracking_elapsed = time.perf_counter() - tracking_started
 
-    min_track_frames = max(1, math.ceil(args.min_track_seconds * fps))
+    min_track_frames = max(1, math.ceil(min_track_seconds * fps))
     tracks = compute_track_stats(frame_records, fps)
     stable_ids = apply_stable_filter(frame_records, tracks, min_track_frames)
-    raw_unique_tracks = len(tracks)
     stable_tracks = {track_id: tracks[track_id] for track_id in stable_ids}
     detection_quality = summarize_detection_quality(
         frame_records,
-        int(video_info["width"]),
-        int(video_info["height"]),
+        width,
+        height,
     )
+    stable_counts = [int(record["stable_count"]) for record in frame_records]
+    raw_counts = [int(record["raw_track_count"]) for record in frame_records]
+    raw_unique_tracks = len(tracks)
+    stable_unique_tracks = len(stable_ids)
+    peak_raw_count = max(raw_counts, default=0)
+    peak_stable_count = max(stable_counts, default=0)
+    last_stable_count = stable_counts[-1] if stable_counts else 0
+    mean_stable_count = statistics.fmean(stable_counts)
+    median_stable_count = float(statistics.median(stable_counts))
+    reported_count = peak_stable_count
 
-    render_start = time.perf_counter()
-    annotated_path = output_dir / "annotated.mp4"
+    for sample in samples:
+        record = frame_records[int(sample["frame_index"])]
+        sample["raw_track_count"] = int(record["raw_track_count"])
+        sample["stable_count"] = int(record["stable_count"])
+        sample["stable_track_ids"] = list(record["stable_track_ids"])
+        sample_number = samples.index(sample) + 1
+        sample["original_image"] = f"samples/sample_{sample_number}_original.jpg"
+        sample["annotated_image"] = f"samples/sample_{sample_number}_annotated.jpg"
+
+    counts_path = resolved_output_dir / "counts.csv"
+    tracks_path = resolved_output_dir / "tracks.csv"
+    curve_path = resolved_output_dir / "count_curve.png"
+    write_counts_csv(counts_path, frame_records, fps)
+    write_tracks_csv(tracks_path, tracks, stable_ids)
+    create_count_curve(curve_path, frame_records, fps)
+
+    annotated_path = resolved_output_dir / "annotated.mp4"
     writer, actual_codec = open_video_writer(
         annotated_path,
         fps,
-        (int(video_info["width"]), int(video_info["height"])),
-        args.video_codec,
+        (width, height),
+        video_codec,
     )
     capture, _ = open_video(source_path)
+    processed_frames = len(frame_records)
+    preview_index = min(processed_frames // 2, processed_frames - 1)
+    rendered_preview: np.ndarray | None = None
+    render_started = time.perf_counter()
     try:
-        for record in frame_records:
+        for frame_index, record in enumerate(frame_records):
+            _raise_if_video_cancelled(cancel_check)
             success, frame = capture.read()
             if not success:
                 raise RuntimeError("Video ended during annotation rendering")
@@ -617,15 +785,35 @@ def process_video(args: argparse.Namespace) -> Path:
                 frame,
                 record["boxes"],
                 stable_ids,
-                int(record["frame_index"]),
+                frame_index,
                 fps,
                 int(record["stable_count"]),
                 int(record["raw_track_count"]),
-                detection_quality["flags"],
+                list(detection_quality["flags"]),
             )
+            if frame_annotator is not None:
+                annotated = frame_annotator(annotated, frame_index)
             writer.write(annotated)
-            sample = sample_by_frame.get(int(record["frame_index"]))
-            if sample is not None:
+            if frame_index == preview_index:
+                rendered_preview = annotated.copy()
+                if preview_path is not None:
+                    preview_path.parent.mkdir(parents=True, exist_ok=True)
+                    write_image_safely(preview_path, annotated)
+                _notify_progress(
+                    progress_callback,
+                    85,
+                    annotated,
+                    "正在生成标注视频…",
+                )
+            elif progress_interval > 0 and frame_index % max(10, progress_interval) == 0:
+                percent = 60 + int(38 * (frame_index + 1) / processed_frames)
+                _notify_progress(
+                    progress_callback,
+                    percent,
+                    None,
+                    f"正在渲染：{frame_index + 1}/{processed_frames} 帧",
+                )
+            for sample in sample_by_frame.get(frame_index, []):
                 sample_number = samples.index(sample) + 1
                 write_image_safely(
                     sample_dir / f"sample_{sample_number}_original.jpg",
@@ -638,106 +826,225 @@ def process_video(args: argparse.Namespace) -> Path:
     finally:
         capture.release()
         writer.release()
-    render_elapsed = time.perf_counter() - render_start
-
-    counts_path = output_dir / "counts.csv"
-    tracks_path = output_dir / "tracks.csv"
-    write_counts_csv(counts_path, frame_records, fps)
-    write_tracks_csv(tracks_path, tracks, stable_ids)
-    create_count_curve(output_dir / "count_curve.png", frame_records, fps)
-
-    stable_counts = [int(record["stable_count"]) for record in frame_records]
-    raw_counts = [int(record["raw_track_count"]) for record in frame_records]
-    for sample in samples:
-        record = frame_records[int(sample["frame_index"])]
-        sample["raw_track_count"] = int(record["raw_track_count"])
-        sample["stable_count"] = int(record["stable_count"])
-        sample["stable_track_ids"] = record["stable_track_ids"]
-        sample_number = samples.index(sample) + 1
-        sample["original_image"] = f"samples/sample_{sample_number}_original.jpg"
-        sample["annotated_image"] = f"samples/sample_{sample_number}_annotated.jpg"
+    render_elapsed = time.perf_counter() - render_started
+    _raise_if_video_cancelled(cancel_check)
 
     stable_durations = [
         float(record["duration_seconds"]) for record in stable_tracks.values()
     ]
-    summary = {
+    total_elapsed = tracking_elapsed + render_elapsed
+    summary_path = resolved_output_dir / "summary.json"
+    preview_name = preview_path.name if preview_path is not None and preview_path.is_file() else None
+    artifacts = {
+        "annotated_video": "annotated.mp4",
+        "video_codec": actual_codec,
+        "counts_csv": "counts.csv",
+        "tracks_csv": "tracks.csv",
+        "count_curve": "count_curve.png",
+        "summary_json": "summary.json",
+        "preview_image": preview_name,
+        "effective_tracker": "effective_tracker.yaml",
+        "samples": "samples",
+    }
+    summary: dict[str, object] = {
+        "schema_version": 2,
+        "kind": "video",
         "timestamp": datetime.now().astimezone().isoformat(),
-        "command": [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+        "command": command,
+        "source": str(source_path),
+        "scene": scene or "unspecified",
         "video": {
-            "path": str(source_path),
             "fps": fps,
-            "width": int(video_info["width"]),
-            "height": int(video_info["height"]),
+            "width": width,
+            "height": height,
             "source_frame_count": source_frame_count,
-            "processed_frames": len(frame_records),
-            "processed_duration_seconds": len(frame_records) / fps,
+            "processed_frames": processed_frames,
+            "processed_duration_seconds": processed_frames / fps,
         },
         "model": {
-            "path": str(model_path),
-            "sha256": sha256_file(model_path),
-            "size_bytes": model_path.stat().st_size,
-            "tracker": str(tracker_path),
-            "tracker_config": tracker_config,
-            "effective_tracker": str(effective_tracker_path),
-            "effective_tracker_config": effective_tracker_config,
-            "imgsz": args.imgsz,
-            "confidence_threshold": args.conf,
-            "detector_inference_conf": detector_conf,
-            "low_confidence_association_enabled": detector_conf < args.conf,
-            "iou_threshold": args.iou,
-            "device": args.device,
+            "path": str(resolved_model_path),
+            "sha256": sha256_file(resolved_model_path),
+            "size_bytes": resolved_model_path.stat().st_size,
         },
-        "track_filter": {
-            "min_track_seconds": args.min_track_seconds,
+        "tracker": {
+            "config": str(resolved_tracker_path),
+            "effective_config": str(effective_tracker_path),
+            "config_values": tracker_config,
+            "effective_values": effective_tracker_config,
+        },
+        "settings": {
+            "imgsz": imgsz,
+            "confidence_threshold": confidence_threshold,
+            "detector_inference_conf": detector_conf,
+            "low_confidence_association_enabled": detector_conf < confidence_threshold,
+            "iou_threshold": iou_threshold,
+            "min_track_seconds": min_track_seconds,
             "min_track_frames": min_track_frames,
+            "device": device,
         },
         "counts": {
-            "unique_raw_tracks": raw_unique_tracks,
-            "stable_track_count": len(stable_ids),
-            "short_track_count": raw_unique_tracks - len(stable_ids),
-            "peak_raw_count": max(raw_counts),
-            "peak_stable_count": max(stable_counts),
+            "raw_unique_tracks": raw_unique_tracks,
+            "stable_unique_tracks": stable_unique_tracks,
+            "short_track_count": raw_unique_tracks - stable_unique_tracks,
+            "peak_raw_count": peak_raw_count,
+            "peak_stable_count": peak_stable_count,
+            "last_stable_count": last_stable_count,
             "mean_raw_count": statistics.fmean(raw_counts),
-            "mean_stable_count": statistics.fmean(stable_counts),
-            "median_stable_count": statistics.median(stable_counts),
+            "mean_stable_count": mean_stable_count,
+            "median_stable_count": median_stable_count,
+            "reported_metric": "peak_stable_count",
+            "reported_count": reported_count,
             "stable_duration_seconds": {
                 "min": min(stable_durations) if stable_durations else 0,
-                "median": statistics.median(stable_durations) if stable_durations else 0,
+                "median": statistics.median(stable_durations)
+                if stable_durations
+                else 0,
                 "max": max(stable_durations) if stable_durations else 0,
             },
         },
+        "count_semantics": {
+            "reported_metric": "peak_stable_count",
+            "definition": (
+                "Maximum number of stable track IDs visible in a single frame. "
+                "It is a video-level reference value, not a census of unique fish; "
+                "entries, exits, missed detections and track fragmentation can change it."
+            ),
+            "is_unique_fish_census": False,
+        },
+        "track_fragmentation": {
+            "stable_tracks_per_peak_visible": (
+                stable_unique_tracks / peak_stable_count
+                if peak_stable_count > 0
+                else 0.0
+            ),
+            "raw_tracks_per_peak_visible": (
+                raw_unique_tracks / peak_raw_count if peak_raw_count > 0 else 0.0
+            ),
+            "note": (
+                "Values above 1 can reflect fish entering or leaving the frame, "
+                "track ID splitting, or both. This is a diagnostic ratio, not an "
+                "estimate of the number of ID switches."
+            ),
+        },
         "detection_quality": detection_quality,
         "timing": {
-            "tracking_seconds": detect_elapsed,
+            "tracking_seconds": tracking_elapsed,
             "rendering_seconds": render_elapsed,
-            "tracking_fps": len(frame_records) / detect_elapsed,
-            "end_to_end_fps": len(frame_records) / (detect_elapsed + render_elapsed),
+            "total_seconds": total_elapsed,
+            "tracking_fps": (
+                processed_frames / tracking_elapsed if tracking_elapsed > 0 else 0.0
+            ),
+            "processing_fps": (
+                processed_frames / total_elapsed if total_elapsed > 0 else 0.0
+            ),
         },
         "sample_points": samples,
-        "manual_metrics": {
-            "status": "pending_manual_counts",
+        "review_metrics": {
+            "status": "requires_manual_review",
             "mae": None,
             "rmse": None,
-            "relative_count_error_percent": None,
-            "id_switch_count": None,
+            "mean_relative_error_percent": None,
+            "obvious_id_switch_count": None,
             "mota": None,
             "motp": None,
             "idf1": None,
+            "note": (
+                "Populate only from an explicitly defined manual evaluation. "
+                "Time-point counts alone do not provide frame-level trajectory "
+                "ground truth for MOTA, MOTP or IDF1."
+            ),
         },
-        "artifacts": {
-            "annotated_video": "annotated.mp4",
-            "video_codec": actual_codec,
-            "counts_csv": "counts.csv",
-            "tracks_csv": "tracks.csv",
-            "count_curve": "count_curve.png",
-        },
+        "artifacts": artifacts,
     }
-    (output_dir / "summary.json").write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2),
+    summary_path.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    print(f"Counting complete: {output_dir}")
-    return output_dir
+    final_preview = rendered_preview if rendered_preview is not None else last_preview
+    _notify_progress(
+        progress_callback,
+        100,
+        final_preview,
+        (
+            f"处理完成：峰值稳定数量 {reported_count}，"
+            f"稳定轨迹 {stable_unique_tracks} 条，末帧稳定 {last_stable_count}。"
+        ),
+    )
+    return VideoProcessingOutcome(
+        output_dir=resolved_output_dir,
+        summary=summary,
+        summary_path=summary_path,
+        frame_count=processed_frames,
+        reported_count=reported_count,
+        raw_unique_tracks=raw_unique_tracks,
+        stable_unique_tracks=stable_unique_tracks,
+        peak_stable_count=peak_stable_count,
+        last_stable_count=last_stable_count,
+        mean_stable_count=mean_stable_count,
+        median_stable_count=median_stable_count,
+        actual_video_codec=actual_codec,
+        elapsed_seconds=total_elapsed,
+        fps=processed_frames / total_elapsed if total_elapsed > 0 else 0.0,
+        artifacts={
+            "annotated": annotated_path,
+            "counts_csv": counts_path,
+            "tracks_csv": tracks_path,
+            "summary_json": summary_path,
+            "count_curve": curve_path,
+            "preview_image": preview_path
+            if preview_path is not None and preview_path.is_file()
+            else None,
+            "effective_tracker": effective_tracker_path,
+            "samples": sample_dir,
+        },
+    )
+
+
+def process_video(args: argparse.Namespace) -> Path:
+    validate_name(args.name)
+    validate_codec(args.video_codec)
+    if args.min_track_seconds <= 0:
+        raise ValueError("min-track-seconds must be positive")
+    if not 0 < args.conf < 1 or not 0 < args.iou < 1:
+        raise ValueError("conf and iou must be between 0 and 1")
+    if args.imgsz < 32:
+        raise ValueError("imgsz must be at least 32")
+    if args.max_frames < 0:
+        raise ValueError("max-frames cannot be negative")
+    if args.progress_interval < 0:
+        raise ValueError("progress-interval cannot be negative")
+
+    tracker_path = resolve_path(args.tracker)
+    validate_tracker(tracker_path)
+    source_path = resolve_path(args.source)
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Video not found: {source_path}")
+    model_path = resolve_path(args.model)
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Model weight not found: {model_path}")
+
+    output_dir = resolve_path(args.output_root) / args.name
+    if output_dir.exists():
+        raise FileExistsError(f"Output directory already exists: {output_dir}")
+
+    outcome = process_video_core(
+        source=source_path,
+        model_path=model_path,
+        tracker_path=tracker_path,
+        output_dir=output_dir,
+        imgsz=args.imgsz,
+        confidence_threshold=args.conf,
+        iou_threshold=args.iou,
+        min_track_seconds=args.min_track_seconds,
+        video_codec=args.video_codec,
+        device=args.device,
+        max_frames=args.max_frames,
+        sample_times=parse_sample_times(args.sample_times),
+        command=[sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+        progress_interval=args.progress_interval,
+    )
+    print(f"Counting complete: {outcome.output_dir}")
+    return outcome.output_dir
 
 
 def main() -> int:

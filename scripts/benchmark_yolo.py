@@ -13,8 +13,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_IMAGES = (
-    PROJECT_ROOT.parent
-    / "实验数据"
+    PROJECT_ROOT
+    / "data"
     / "LILA_Community_Fish"
     / "dataset"
     / "images"

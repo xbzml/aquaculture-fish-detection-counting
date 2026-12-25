@@ -12,8 +12,8 @@ import yaml
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SOURCE = PROJECT_ROOT.parent / "实验数据" / "视频域数据集"
-DEFAULT_OUTPUT = PROJECT_ROOT.parent / "实验数据" / "视频域数据集_curated"
+DEFAULT_SOURCE = PROJECT_ROOT / "data" / "video_domain_dataset"
+DEFAULT_OUTPUT = PROJECT_ROOT / "data" / "video_domain_curated"
 SCENES = ("pond", "trout")
 SPLITS = ("train", "val", "test")
 

@@ -16,7 +16,7 @@ import numpy as np
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DATASET = PROJECT_ROOT.parent / "实验数据" / "视频域数据集"
+DEFAULT_DATASET = PROJECT_ROOT / "data" / "video_domain_dataset"
 
 
 def parse_args() -> argparse.Namespace:
@@ -106,10 +106,7 @@ def summarize(rows: list[dict[str, object]]) -> dict[str, object]:
 
 def analyze(args: argparse.Namespace) -> Path:
     validate_name(args.name)
-    model_path = resolve_path(args.model)
     dataset_dir = resolve_path(args.dataset)
-    if not model_path.is_file():
-        raise FileNotFoundError(f"Model weight not found: {model_path}")
     manifest_path = dataset_dir / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Dataset manifest not found: {manifest_path}")
@@ -117,6 +114,9 @@ def analyze(args: argparse.Namespace) -> Path:
         raise ValueError("conf and iou must be between 0 and 1")
     if args.imgsz < 32:
         raise ValueError("imgsz must be at least 32")
+    model_path = resolve_path(args.model)
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Model weight not found: {model_path}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     frames = [

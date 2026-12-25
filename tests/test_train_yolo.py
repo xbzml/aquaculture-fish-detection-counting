@@ -10,13 +10,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = PROJECT_ROOT / "scripts" / "train_yolo.py"
-DATA_YAML = (
-    PROJECT_ROOT.parent
-    / "实验数据"
-    / "LILA_Community_Fish"
-    / "dataset"
-    / "data.yaml"
-)
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -30,21 +23,50 @@ def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def make_training_dataset(root: Path) -> Path:
+    for split in ("train", "val"):
+        image_dir = root / "images" / split
+        label_dir = root / "labels" / split
+        image_dir.mkdir(parents=True)
+        label_dir.mkdir(parents=True)
+        (image_dir / "frame.jpg").write_bytes(b"image")
+        (label_dir / "frame.txt").write_text(
+            "0 0.5 0.5 0.2 0.2\n",
+            encoding="utf-8",
+        )
+    data_path = root / "data.yaml"
+    data_path.write_text(
+        "path: .\ntrain: images/train\nval: images/val\nnames:\n  0: fish\n",
+        encoding="utf-8",
+    )
+    return data_path
+
+
+def make_dummy_model(root: Path) -> Path:
+    path = root / "dummy_model.pt"
+    path.write_bytes(b"dummy-model")
+    return path
+
+
 class TrainYoloCliTests(unittest.TestCase):
     def test_dry_run_reports_fixed_smoke_test_options(self) -> None:
-        result = run_cli(
-            "--dry-run",
-            "--model",
-            "models/yolov8n.pt",
-            "--data",
-            str(DATA_YAML),
-            "--name",
-            "smoke_test",
-            "--epochs",
-            "1",
-            "--fraction",
-            "0.1",
-        )
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            data_path = make_training_dataset(root)
+            model_path = make_dummy_model(root)
+            result = run_cli(
+                "--dry-run",
+                "--model",
+                str(model_path),
+                "--data",
+                str(data_path),
+                "--name",
+                "smoke_test",
+                "--epochs",
+                "1",
+                "--fraction",
+                "0.1",
+            )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         options = json.loads(result.stdout)
@@ -59,7 +81,7 @@ class TrainYoloCliTests(unittest.TestCase):
         self.assertIsNone(options["freeze"])
         self.assertEqual(options["device"], "0")
         self.assertEqual(options["name"], "smoke_test")
-        self.assertEqual(options["dataset_root"], str(DATA_YAML.parent))
+        self.assertEqual(options["dataset_root"], str(root.resolve()))
         self.assertEqual(options["dataset_names"], {"0": "fish"})
 
     def test_dry_run_rejects_missing_data_file(self) -> None:
@@ -112,17 +134,25 @@ class TrainYoloCliTests(unittest.TestCase):
         self.assertIn("Dataset split directory not found", result.stderr)
 
     def test_dry_run_accepts_domain_adaptation_options(self) -> None:
-        result = run_cli(
-            "--dry-run",
-            "--name",
-            "video_adaptation",
-            "--optimizer",
-            "AdamW",
-            "--lr0",
-            "0.001",
-            "--freeze",
-            "10",
-        )
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            data_path = make_training_dataset(root)
+            model_path = make_dummy_model(root)
+            result = run_cli(
+                "--dry-run",
+                "--model",
+                str(model_path),
+                "--data",
+                str(data_path),
+                "--name",
+                "video_adaptation",
+                "--optimizer",
+                "AdamW",
+                "--lr0",
+                "0.001",
+                "--freeze",
+                "10",
+            )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         options = json.loads(result.stdout)
@@ -131,13 +161,21 @@ class TrainYoloCliTests(unittest.TestCase):
         self.assertEqual(options["freeze"], 10)
 
     def test_dry_run_rejects_invalid_learning_rate(self) -> None:
-        result = run_cli(
-            "--dry-run",
-            "--name",
-            "invalid_lr",
-            "--lr0",
-            "0",
-        )
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir)
+            data_path = make_training_dataset(root)
+            model_path = make_dummy_model(root)
+            result = run_cli(
+                "--dry-run",
+                "--model",
+                str(model_path),
+                "--data",
+                str(data_path),
+                "--name",
+                "invalid_lr",
+                "--lr0",
+                "0",
+            )
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("lr0", result.stderr)
@@ -145,11 +183,16 @@ class TrainYoloCliTests(unittest.TestCase):
     def test_dry_run_accepts_multiple_split_directories(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_dir:
             root = Path(temporary_dir)
+            model_path = make_dummy_model(root)
             for relative in (
                 "source/images/train",
+                "source/labels/train",
                 "source/images/val",
+                "source/labels/val",
                 "domain/images/train",
+                "domain/labels/train",
                 "domain/images/val",
+                "domain/labels/val",
             ):
                 (root / relative).mkdir(parents=True)
             data_path = root / "mixed.yaml"
@@ -168,6 +211,8 @@ class TrainYoloCliTests(unittest.TestCase):
 
             result = run_cli(
                 "--dry-run",
+                "--model",
+                str(model_path),
                 "--name",
                 "mixed_domains",
                 "--data",
@@ -180,6 +225,7 @@ class TrainYoloCliTests(unittest.TestCase):
     def test_refuses_unlabeled_images_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_dir:
             root = Path(temporary_dir)
+            model_path = make_dummy_model(root)
             for split in ("train", "val"):
                 image_dir = root / "images" / split
                 image_dir.mkdir(parents=True)
@@ -194,6 +240,8 @@ class TrainYoloCliTests(unittest.TestCase):
 
             rejected = run_cli(
                 "--dry-run",
+                "--model",
+                str(model_path),
                 "--name",
                 "unlabeled_rejected",
                 "--data",
@@ -201,6 +249,8 @@ class TrainYoloCliTests(unittest.TestCase):
             )
             allowed = run_cli(
                 "--dry-run",
+                "--model",
+                str(model_path),
                 "--name",
                 "unlabeled_allowed",
                 "--data",
