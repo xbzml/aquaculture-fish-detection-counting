@@ -1,0 +1,11 @@
+# ByteTrack configuration using the Ultralytics 8.4.236 defaults.
+# track_count.py feeds detections down to track_low_thresh to the tracker and
+# applies the user-facing confidence as track_high_thresh, enabling two-stage
+# high/low-score association.
+tracker_type: bytetrack
+track_high_thresh: 0.25
+track_low_thresh: 0.10
+new_track_thresh: 0.25
+track_buffer: 30
+match_thresh: 0.8
+fuse_score: True

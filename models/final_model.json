@@ -1,0 +1,48 @@
+{
+  "selected_model": "YOLOv8n",
+  "selection_date": "2026-12-13",
+  "selection_basis": {
+    "primary_metrics": "validation and test mAP50-95",
+    "tie_break_metric": "Recall",
+    "speed_used": false,
+    "reason": "Both mAP50-95 differences were below 0.5 percentage points; YOLOv8n had higher Recall on both validation and test sets."
+  },
+  "source_weight": "runs/train/yolov8n_fish/weights/best.pt",
+  "frozen_weight": "models/best.pt",
+  "sha256": "DEA7A6A966FEB665EA010B95D5B920857A17F47E1E2F6BB494520DD0EA6B2500",
+  "size_bytes": 6525169,
+  "best_epoch": 43,
+  "metrics": {
+    "validation": {
+      "precision": 0.84934,
+      "recall": 0.81855,
+      "map50": 0.87296,
+      "map50_95": 0.46458
+    },
+    "test": {
+      "precision": 0.8919778959380052,
+      "recall": 0.8225806451612904,
+      "map50": 0.8938506891147338,
+      "map50_95": 0.5089479533181408
+    }
+  },
+  "source_evidence": {
+    "training_results": "runs/train/yolov8n_fish/results.csv",
+    "test_evaluation": "runs/eval/yolov8n_fish_test/evaluation.json",
+    "comparison_benchmark": "runs/benchmark/stage3_yolov8n_vs_yolo11n/benchmark.json"
+  },
+  "video_domain_status": {
+    "status": "failed_default_inference",
+    "checked_at": "2026-12-13",
+    "validation_frames": 30,
+    "settings": {
+      "imgsz": 640,
+      "confidence_threshold": 0.25,
+      "iou_threshold": 0.7
+    },
+    "videos_with_detections": 0,
+    "total_boxes": 0,
+    "evidence": "runs/video_domain/video_domain_baseline_defaults/summary.json",
+    "note": "Same-domain test metrics do not establish suitability for the three aquaculture videos."
+  }
+}

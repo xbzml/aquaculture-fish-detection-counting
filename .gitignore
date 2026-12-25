@@ -1,0 +1,58 @@
+# Python and virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Secrets and local configuration
+.env
+.env.*
+*.key
+*.pem
+
+# Model weights and exported runtimes
+*.pt
+*.pth
+*.onnx
+*.engine
+*.tflite
+models/*.pt
+
+# Training, inference and runtime outputs
+runs/
+logs/
+torchinductor_*/
+config/ultralytics/
+config/Ultralytics/
+*.log
+*.tmp
+
+# Local datasets and videos
+data/
+datasets/
+实验数据/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+
+# Local-only project management and machine-specific evidence
+CLAUDE.md
+当前需要修复的问题.md
+项目推进进度总览.md
+系统测试用例与结果.md
+系统测试证据/
+config/bytetrack_fish_failed.yaml
+.superpowers/

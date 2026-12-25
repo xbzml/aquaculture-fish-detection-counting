@@ -1,0 +1,209 @@
+{
+  "selected_model": "YOLOv8n video-adapted",
+  "selection_date": "2026-12-23",
+  "source_weight": "runs/train/video_adapted_yolov8n_v1/weights/last.pt",
+  "frozen_weight": "models/best_video_adapted.pt",
+  "sha256": "631ABCE877D7B1FB548C0174A766CB8CC18C36937D362E6B366B86699ECC57D6",
+  "size_bytes": 6499121,
+  "selected_epoch": 25,
+  "selection_basis": {
+    "input_size": 640,
+    "candidate_comparison": [
+      {
+        "candidate": "runs/train/video_adapted_yolov8n_v1/weights/best.pt",
+        "imgsz": 640,
+        "recall": 0.43776824034334766,
+        "map50_95": 0.15803820025023504
+      },
+      {
+        "candidate": "runs/train/video_adapted_yolov8n_v1/weights/last.pt",
+        "imgsz": 640,
+        "recall": 0.4744185941816383,
+        "map50_95": 0.15845903987456722
+      },
+      {
+        "candidate": "runs/train/video_adapted_yolov8n_v1/weights/last.pt",
+        "imgsz": 960,
+        "recall": 0.41201716738197425,
+        "map50_95": 0.1390689622176136
+      }
+    ],
+    "reason": "At imgsz 640, last.pt and best.pt differ by less than 0.5 percentage points in mAP50-95; last.pt has higher target-domain validation Recall. Increasing imgsz to 960 lowers both Recall and mAP. Selection used only curated validation frames."
+  },
+  "target_validation": {
+    "images": 20,
+    "instances": 233,
+    "overall": {
+      "precision": 0.5377990902725684,
+      "recall": 0.4744185941816383,
+      "map50": 0.47930306490456775,
+      "map50_95": 0.15845903987456722
+    },
+    "pond": {
+      "precision": 0.4760323888191992,
+      "recall": 0.3577981651376147,
+      "map50": 0.3707011567137731,
+      "map50_95": 0.12478425644524323
+    },
+    "trout": {
+      "precision": 0.555000671491942,
+      "recall": 0.5967741935483871,
+      "map50": 0.5858723637265478,
+      "map50_95": 0.1997355323627652
+    }
+  },
+  "baseline_validation": {
+    "model": "models/best.pt",
+    "overall": {
+      "precision": 0.1291866028708134,
+      "recall": 0.11587982832618025,
+      "map50": 0.03512031040923958,
+      "map50_95": 0.009069380594032853
+    },
+    "pond": {
+      "precision": 0.12631578947368421,
+      "recall": 0.22018348623853212,
+      "map50": 0.052326590296019826,
+      "map50_95": 0.014507282831735049
+    },
+    "trout": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "map50": 0.0,
+      "map50_95": 0.0
+    }
+  },
+  "training": {
+    "data": "..\\实验数据\\视频域适应_混合数据_curated.yaml",
+    "epochs": 25,
+    "patience": 10,
+    "optimizer": "AdamW",
+    "lr0": 0.001,
+    "freeze": 10,
+    "batch": 8,
+    "seed": 42,
+    "run": "runs/train/video_adapted_yolov8n_v1"
+  },
+  "inference": {
+    "imgsz": 640,
+    "confidence_threshold": 0.25,
+    "detector_inference_conf": 0.1,
+    "low_confidence_association_enabled": true,
+    "nms_iou": 0.7,
+    "confidence_calibration": "runs/eval/video_adapted_threshold_calibration/conf_sweep.json",
+    "confidence_selection_reason": "Validation F1 peaks at conf 0.30; conf 0.25 is selected as the recall-priority compromise (overall Recall 0.4678 vs 0.4335). It is the ByteTrack high-score threshold, while detector inference runs down to 0.10 so low-score boxes reach the second association stage."
+  },
+  "tracker": {
+    "config": "config/bytetrack_fish.yaml",
+    "config_sha256": "75BDA6ED7BAAFFEFD229C30ADE945871D82B8468A6709F81AC97F3D2C511AA06",
+    "track_high_thresh": 0.25,
+    "track_low_thresh": 0.1,
+    "new_track_thresh": 0.25,
+    "track_buffer": 30,
+    "match_thresh": 0.8,
+    "min_track_seconds": 1.0,
+    "selection_reason": "No frame-level trajectory ground truth is available on the validation split; keep the Ultralytics ByteTrack defaults, feed low-score detections at conf 0.10 into the second association stage, and retain the fixed minimum-duration filter rather than tuning on the holdout video."
+  },
+  "counting_evaluation": {
+    "status": "completed",
+    "manual_counts_reference": "..\\实验数据\\测试视频\\人工计数帧\\人工计数记录.md",
+    "counting_runs": [
+      "runs/count/pond_video_adapted_v2",
+      "runs/count/rainbow_trout_video_adapted_v2"
+    ],
+    "overall": {
+      "samples": 6,
+      "mae": 2.5,
+      "rmse": 2.857738033247041,
+      "mean_relative_error_percent": 29.476495726495724,
+      "mean_signed_error": -2.1666666666666665
+    },
+    "pond": {
+      "samples": 3,
+      "mae": 3.3333333333333335,
+      "rmse": 3.559026084010437,
+      "mean_relative_error_percent": 45.833333333333336,
+      "mean_signed_error": -3.3333333333333335
+    },
+    "trout": {
+      "samples": 3,
+      "mae": 1.6666666666666667,
+      "rmse": 1.9148542155126762,
+      "mean_relative_error_percent": 13.11965811965812,
+      "mean_signed_error": -1.0
+    },
+    "note": "System undercounts by 2.17 fish on average across the six sampled time points. MOTA, MOTP, and IDF1 remain null because frame-level trajectory ground truth is unavailable."
+  },
+  "bounded_improvement_round": {
+    "decision": "retain_v1_no_adoption",
+    "reason": "All validation-only candidates failed at least one R-023 gate, or passed detection but failed the subsequent count-error gate. The bounded stop condition was reached, so v1 remains frozen and no further tuning was performed.",
+    "attempts": [
+      {
+        "name": "v1_pond_imgsz_960",
+        "type": "inference_resolution",
+        "pond": {"precision": 0.323, "recall": 0.413},
+        "decision": "rejected",
+        "reason": "Precision below 0.45 gate; trout also regressed."
+      },
+      {
+        "name": "2x2_tiling_overlap_0.20",
+        "type": "inference_tiling",
+        "report": "runs/eval/tiling_pond_val_v1/tiling_comparison.json",
+        "full_precision": 0.394,
+        "full_recall": 0.376,
+        "tiling_precision": 0.295,
+        "tiling_recall": 0.376,
+        "decision": "rejected",
+        "reason": "No recall gain and precision dropped below 0.40."
+      },
+      {
+        "name": "video_adapted_yolov8n_v2_img960",
+        "type": "training_imgsz_960",
+        "pond_best960": {"precision": 0.444, "recall": 0.284},
+        "decision": "rejected",
+        "reason": "Pond recall and precision did not improve."
+      },
+      {
+        "name": "video_adapted_yolov8n_v2_freeze5",
+        "type": "training_freeze_5",
+        "pond_best640": {"precision": 0.461, "recall": 0.468},
+        "trout_best640": {"precision": 0.641, "recall": 0.613},
+        "v3_count": {
+          "pond_counts": [3, 5, 1],
+          "trout_counts": [12, 14, 7],
+          "pond_mae": 4.333333333333333,
+          "pond_relative_error_percent": 58.92857142857142,
+          "trout_mae": 2.3333333333333335,
+          "trout_relative_error_percent": 18.675213675213676
+        },
+        "decision": "rejected_after_count_gate",
+        "reason": "Passed detection gate but worsened count errors; not adopted."
+      }
+    ]
+  },
+  "holdout": {
+    "status": "completed_once_after_freeze",
+    "images": 20,
+    "instances": 221,
+    "overall": {
+      "precision": 0.4517440059629561,
+      "recall": 0.334841628959276,
+      "map50": 0.29511003586607365,
+      "map50_95": 0.07963714993544331
+    },
+    "pond": {
+      "precision": 0.30286290364556967,
+      "recall": 0.29850746268656714,
+      "map50": 0.14027476086822893,
+      "map50_95": 0.037589787606906525
+    },
+    "trout": {
+      "precision": 0.5669557056485774,
+      "recall": 0.3655785995048199,
+      "map50": 0.382176635370154,
+      "map50_95": 0.10560193000965472
+    },
+    "evaluation": "runs/eval/video_domain_final_test/evaluation.json",
+    "note": "Annotated manually by the user. Evaluated once after the model and parameters were frozen; no tuning was performed from this split."
+  }
+}
